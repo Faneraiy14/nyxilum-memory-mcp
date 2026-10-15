@@ -1,0 +1,145 @@
+// hooks/hook.nx — Claude Code hook (SessionStart | Stop) на NyxilumLang.
+// Виклик: nx hooks/hook.nx SessionStart   (JSON від Claude Code приходить у stdin одним рядком).
+// Тихий, якщо теки даних нема (opt-in), і НІКОЛИ не блокує хід: лише additionalContext.
+import "../lib/mcp.nx"
+import "../lib/config.nx"
+import "../lib/store.nx"
+import "../lib/search.nx"
+
+func emit(eventName, text) {
+    var out = jmap(["hookSpecificOutput", jmap(["hookEventName", eventName, "additionalContext", text])])
+    print(toJson(out))
+}
+
+// Проєкт = перший компонент шляху cwd під projectsRoot ("" якщо cwd поза ним).
+func projectOfCwd(cwd, root) {
+    var r = root
+    if !endsWith(r, "/") {
+        r = r + "/"
+    }
+    if cwd == null || !startsWith(cwd + "/", r) {
+        return ""
+    }
+    var rest = substring(cwd, len(r), len(cwd) - len(r))
+    return split(rest, "/")[0]
+}
+
+func sessionStart(dir, cfg, project) {
+    var all = loadAllRecords(dir)
+    var recs = mapGet(all, "records")
+    var st = loadState(dir)
+    var active = []
+    for r in recs {
+        if !mapGet(stateOf(st, mapGet(r, "id")), "archived") {
+            append(active, r)
+        }
+    }
+    var text = "Памʼять деталей (nyxilum-memory): активних записів " + toString(len(active)) + ". ЧОМУ-рішення/відкинуте/нюанси, яких нема в коді й Architecture. " +
+        "На початку задачі — recall(task, project); повний текст — get(ids); зберігай нове через remember У МОМЕНТ рішення."
+    if project != "" {
+        var mine = []
+        for r in active {
+            if mapGet(r, "project") == slugify(project) {
+                append(mine, r)
+            }
+        }
+        if len(mine) > 0 {
+            mine = sort(mine, func(a, b) { return createdEpoch(b) - createdEpoch(a) })
+            text = text + "\nПроєкт " + project + " — " + toString(len(mine)) + " активних. Нещодавні:"
+            var n = 0
+            for r in mine {
+                if n < mapGet(cfg, "digestItems") {
+                    text = text + "\n  [" + mapGet(r, "id") + "] " + mapGet(r, "kind") + " · " + mapGet(r, "title")
+                }
+                n = n + 1
+            }
+        }
+    }
+    emit("SessionStart", text)
+}
+
+func lastRememberedAt(dir) {
+    var path = dir + "/events.jsonl"
+    var last = 0
+    if fileExists(path) {
+        for line in split(readFile(path), "\n") {
+            if contains(line, "\"remembered\"") {
+                try {
+                    var t = mapGet(fromJson(line), "t")
+                    if t > last {
+                        last = t
+                    }
+                } catch (e) {
+                }
+            }
+        }
+    }
+    return last
+}
+
+func stopCheck(dir, cfg, sessionId) {
+    if sessionId == null || sessionId == "" {
+        return null
+    }
+    makeDir(dir + "/sessions")
+    var path = dir + "/sessions/" + slugify(sessionId) + ".log"
+    appendFile(path, "T\n")
+    var sinceNudge = 0
+    for line in split(readFile(path), "\n") {
+        if line == "T" {
+            sinceNudge = sinceNudge + 1
+        } else if line == "N" {
+            sinceNudge = 0
+        }
+    }
+    if sinceNudge < mapGet(cfg, "reminderTurns") {
+        return null
+    }
+    var quiet = mapGet(cfg, "reminderQuietMinutes") * 60
+    if timestamp() - lastRememberedAt(dir) < quiet {
+        return null
+    }
+    appendFile(path, "N\n")
+    emit("Stop", "Нагадування (nyxilum-memory): уже " + toString(sinceNudge) + " ходів без remember. Якщо в цій сесії було рішення з причиною, відкинутий варіант, побічна знахідка чи нюанс, " +
+        "якого не видно з коду — збережи їх зараз через remember (контекст/ліміт може обірватись). Якщо нічого такого не було — ігноруй.")
+    return null
+}
+
+func main() {
+    var args = scriptArgs()
+    var event = ""
+    if len(args) > 0 {
+        event = args[0]
+    }
+    var line = readLine()
+    if line == "" {
+        return null
+    }
+    var input = fromJson(line)
+    var dir = detailsDir()
+    if !dirExists(dir) {
+        return null // opt-in: без теки даних hook мовчить
+    }
+    var cfg = loadConfig(dir)
+    var cwd = null
+    if mapHas(input, "cwd") {
+        cwd = mapGet(input, "cwd")
+    }
+    var project = projectOfCwd(cwd, mapGet(cfg, "projectsRoot"))
+    if event == "SessionStart" {
+        sessionStart(dir, cfg, project)
+    } else if event == "Stop" {
+        var sid = ""
+        if mapHas(input, "session_id") {
+            sid = mapGet(input, "session_id")
+        }
+        stopCheck(dir, cfg, sid)
+    }
+    return null
+}
+
+try {
+    main()
+} catch (e) {
+    // hook ніколи не падає назовні
+}

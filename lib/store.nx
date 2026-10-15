@@ -1,0 +1,207 @@
+// lib/store.nx — сховище. Дві речі, обидві лише ДОПИСУЮТЬСЯ (існуючі файли не перезаписуються):
+//   <dir>/records/<project>/<id>.md  — один запис = один файл, після створення не змінюється
+//   <dir>/events.jsonl               — журнал подій (recalled/archived/unarchived/purge_requested/purged)
+// Поточний стан (archived, лічильник звернень) = «програвання» журналу.
+import "mcp.nx"
+
+// Однорядкове значення для шапки запису: переноси рядків зламали б формат (ін'єкція в шапку).
+func oneLine(s) {
+    return trim(regexReplace(toString(s), "\\s*[\\r\\n]+\\s*", " "))
+}
+
+func slugify(s) {
+    var r = regexReplace(toLower(trim(s)), "[^\\p{L}\\p{N}._-]+", "-")
+    // без крапок/дефісів на краях: ".." інакше вивело б запис за межі records/ (path traversal)
+    r = regexReplace(r, "^[.-]+|[.-]+$", "")
+    if r == "" {
+        r = "global"
+    }
+    return r
+}
+
+func hex3() {
+    var chars = "0123456789abcdef"
+    var out = ""
+    var i = 0
+    while i < 3 {
+        out = out + substring(chars, randomInt(0, 15), 1)
+        i = i + 1
+    }
+    return out
+}
+
+func newId(dir, project) {
+    while true {
+        var id = formatDate(timestamp(), "yyyyMMdd-HHmm") + "-" + hex3()
+        if !fileExists(dir + "/records/" + slugify(project) + "/" + id + ".md") {
+            return id
+        }
+    }
+}
+
+func createdEpoch(rec) {
+    try {
+        return parseDate(mapGet(rec, "created"), "yyyy-MM-dd'T'HH:mm")
+    } catch (e) {
+        return 0
+    }
+}
+
+func splitTags(v) {
+    // тегі приходять масивом або рядком через кому
+    var out = []
+    var parts = []
+    if typeOf(v) == "string" {
+        parts = split(v, ",")
+    } else if v != null {
+        parts = v
+    }
+    for p in parts {
+        var t = toLower(trim(toString(p)))
+        if t != "" {
+            append(out, t)
+        }
+    }
+    return out
+}
+
+func renderRecord(rec) {
+    var s = "id: " + mapGet(rec, "id") + "\n"
+    s = s + "project: " + mapGet(rec, "project") + "\n"
+    s = s + "kind: " + mapGet(rec, "kind") + "\n"
+    s = s + "tags: " + join(mapGet(rec, "tags"), ", ") + "\n"
+    s = s + "created: " + mapGet(rec, "created") + "\n"
+    if mapGet(rec, "supersedes") != "" {
+        s = s + "supersedes: " + mapGet(rec, "supersedes") + "\n"
+    }
+    if mapGet(rec, "links") != "" {
+        s = s + "links: " + mapGet(rec, "links") + "\n"
+    }
+    s = s + "---\n" + mapGet(rec, "title") + "\n" + mapGet(rec, "body") + "\n"
+    return s
+}
+
+// Розбір запису з тексту. Кидає помилку на битому форматі (викликач ловить і пропускає файл).
+func parseRecord(text, path) {
+    var norm = replace(text, "\r\n", "\n")
+    var cut = indexOf(norm, "\n---\n")
+    if cut < 0 {
+        throw "немає розділювача --- у " + path
+    }
+    var head = substring(norm, 0, cut)
+    var rest = substring(norm, cut + 5, len(norm) - cut - 5)
+    var rec = jmap(["supersedes", "", "links", "", "project", "global", "kind", "nuance", "tags", [], "created", "", "path", path])
+    for line in split(head, "\n") {
+        var c = indexOf(line, ":")
+        if c > 0 {
+            var k = trim(substring(line, 0, c))
+            var v = trim(substring(line, c + 1, len(line) - c - 1))
+            if k == "tags" {
+                mapSet(rec, "tags", splitTags(v))
+            } else {
+                mapSet(rec, k, v)
+            }
+        }
+    }
+    if !mapHas(rec, "id") {
+        throw "немає id у " + path
+    }
+    var nl = indexOf(rest, "\n")
+    if nl < 0 {
+        mapSet(rec, "title", trim(rest))
+        mapSet(rec, "body", "")
+    } else {
+        mapSet(rec, "title", trim(substring(rest, 0, nl)))
+        mapSet(rec, "body", trim(substring(rest, nl + 1, len(rest) - nl - 1)))
+    }
+    return rec
+}
+
+// Створює НОВИЙ файл запису. Існуючий не перезаписує ніколи.
+func saveRecord(dir, rec) {
+    var pdir = dir + "/records/" + slugify(mapGet(rec, "project"))
+    makeDir(pdir)
+    var path = pdir + "/" + mapGet(rec, "id") + ".md"
+    if fileExists(path) {
+        throw "запис уже існує: " + path
+    }
+    writeFile(path, renderRecord(rec))
+    mapSet(rec, "path", path)
+    return path
+}
+
+// Завантажує всі записи. Повертає { records: [...], bad: [повідомлення про биті файли] }.
+func loadAllRecords(dir) {
+    var recs = []
+    var bad = []
+    var root = dir + "/records"
+    if dirExists(root) {
+        for pd in listDir(root) {
+            var pdir = root + "/" + pd
+            if dirExists(pdir) {
+                for f in listDir(pdir) {
+                    if endsWith(f, ".md") {
+                        var p = pdir + "/" + f
+                        try {
+                            append(recs, parseRecord(readFile(p), p))
+                        } catch (e) {
+                            append(bad, p + ": " + toString(e))
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return jmap(["records", recs, "bad", bad])
+}
+
+func logEvent(dir, ev, id, extra) {
+    makeDir(dir)
+    var e = jmap(["t", timestamp(), "ev", ev, "id", id])
+    if extra != null {
+        for k in mapKeys(extra) {
+            mapSet(e, k, mapGet(extra, k))
+        }
+    }
+    appendFile(dir + "/events.jsonl", toJson(e) + "\n")
+}
+
+// Програвання журналу -> мапа id -> { archived, hits, lastRecall }.
+func loadState(dir) {
+    var st = newMap()
+    var path = dir + "/events.jsonl"
+    if !fileExists(path) {
+        return st
+    }
+    for line in split(readFile(path), "\n") {
+        if trim(line) != "" {
+            try {
+                var e = fromJson(line)
+                var id = mapGet(e, "id")
+                if !mapHas(st, id) {
+                    mapSet(st, id, jmap(["archived", false, "hits", 0, "lastRecall", 0]))
+                }
+                var s = mapGet(st, id)
+                var ev = mapGet(e, "ev")
+                if ev == "recalled" {
+                    mapSet(s, "hits", mapGet(s, "hits") + 1)
+                    mapSet(s, "lastRecall", mapGet(e, "t"))
+                } else if ev == "archived" {
+                    mapSet(s, "archived", true)
+                } else if ev == "unarchived" {
+                    mapSet(s, "archived", false)
+                }
+            } catch (err) {
+                // битий рядок журналу не повинен валити сервер
+            }
+        }
+    }
+    return st
+}
+
+func stateOf(st, id) {
+    if mapHas(st, id) {
+        return mapGet(st, id)
+    }
+    return jmap(["archived", false, "hits", 0, "lastRecall", 0])
+}

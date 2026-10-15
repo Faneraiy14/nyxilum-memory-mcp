@@ -1,0 +1,157 @@
+// lib/search.nx — власний пошук: токенізація, IDF, рахунок. Без бібліотек.
+import "mcp.nx"
+
+// Натуральний логарифм без вбудованої функції: ln(x) = k*ln2 + 2*atanh((m-1)/(m+1)), m в [0.75;1.5].
+func ln(x) {
+    if x <= 0 {
+        throw "ln: x має бути > 0"
+    }
+    var ln2 = 0.6931471805599453
+    var k = 0
+    var m = x
+    while m > 1.5 {
+        m = m / 2
+        k = k + 1
+    }
+    while m < 0.75 {
+        m = m * 2
+        k = k - 1
+    }
+    var z = (m - 1) / (m + 1)
+    var z2 = z * z
+    var term = z
+    var sum = 0.0
+    var n = 1
+    while n < 30 {
+        sum = sum + term / n
+        term = term * z2
+        n = n + 2
+    }
+    return k * ln2 + 2 * sum
+}
+
+// Слова -> «стеми» (перші N символів), без стоп-слів, без дублікатів порядку (з повторами — для підрахунку).
+func tokenize(text, cfg) {
+    var stop = newMap()
+    for w in mapGet(cfg, "stopWords") {
+        mapSet(stop, w, true)
+    }
+    var n = mapGet(cfg, "stemLength")
+    var out = []
+    for w in regexFindAll(toLower(text), "[\\p{L}\\p{N}]+") {
+        if len(w) >= 2 && !mapHas(stop, w) {
+            // токени з цифрами (v183, слово123, 26) — ідентифікатори: не стемимо, інакше "слово123" = "слово399"
+            if len(w) > n && !regexTest(w, "\\d") {
+                append(out, substring(w, 0, n))
+            } else {
+                append(out, w)
+            }
+        }
+    }
+    return out
+}
+
+func countMap(tokens) {
+    var m = newMap()
+    for t in tokens {
+        if mapHas(m, t) {
+            mapSet(m, t, mapGet(m, t) + 1)
+        } else {
+            mapSet(m, t, 1)
+        }
+    }
+    return m
+}
+
+// Індекс: для кожного запису мапи частот у tags/title/body + df по всіх записах.
+func buildIndex(records, cfg) {
+    var docs = []
+    var df = newMap()
+    for r in records {
+        var tagTok = []
+        for tg in mapGet(r, "tags") {
+            for x in tokenize(tg, cfg) {
+                append(tagTok, x)
+            }
+        }
+        var d = jmap(["rec", r, "tags", countMap(tagTok), "title", countMap(tokenize(mapGet(r, "title"), cfg)), "body", countMap(tokenize(mapGet(r, "body"), cfg))])
+        append(docs, d)
+        var seen = newMap()
+        for part in ["tags", "title", "body"] {
+            for k in mapKeys(mapGet(d, part)) {
+                mapSet(seen, k, true)
+            }
+        }
+        for k in mapKeys(seen) {
+            if mapHas(df, k) {
+                mapSet(df, k, mapGet(df, k) + 1)
+            } else {
+                mapSet(df, k, 1)
+            }
+        }
+    }
+    return jmap(["docs", docs, "df", df, "n", len(records)])
+}
+
+func idf(index, term) {
+    var df = 0
+    if mapHas(mapGet(index, "df"), term) {
+        df = mapGet(mapGet(index, "df"), term)
+    }
+    // +1 всередині, щоб навіть слово «в усіх записах» мало невеличку вагу > 0
+    return ln(1 + mapGet(index, "n") / (1.0 + df))
+}
+
+func bodyPresence(count) {
+    if count > 3 {
+        return 3
+    }
+    return count
+}
+
+// Рахунок одного документа проти запиту. st = стан запису ({archived, hits}).
+func scoreDoc(index, doc, queryTerms, project, st, cfg) {
+    var text = 0.0
+    for q in queryTerms {
+        var w = idf(index, q)
+        if mapHas(mapGet(doc, "tags"), q) {
+            text = text + w * mapGet(cfg, "weightTag")
+        }
+        if mapHas(mapGet(doc, "title"), q) {
+            text = text + w * mapGet(cfg, "weightTitle")
+        }
+        if mapHas(mapGet(doc, "body"), q) {
+            text = text + w * mapGet(cfg, "weightBody") * bodyPresence(mapGet(mapGet(doc, "body"), q))
+        }
+    }
+    if text <= 0 {
+        return 0.0
+    }
+    var s = text
+    var rec = mapGet(doc, "rec")
+    if project != "" && mapGet(rec, "project") == project {
+        s = s + mapGet(cfg, "projectBonus")
+    }
+    s = s + mapGet(cfg, "hitBoost") * ln(1 + mapGet(st, "hits"))
+    if mapGet(st, "archived") {
+        s = s * mapGet(cfg, "archivedFactor")
+    }
+    return s
+}
+
+// Повертає масив { rec, score } за спаданням рахунку, відсікає шум (< minScore).
+func searchRecords(index, queryText, project, states, cfg, includeArchived) {
+    var qTerms = unique(tokenize(queryText, cfg))
+    var hits = []
+    for d in mapGet(index, "docs") {
+        var rec = mapGet(d, "rec")
+        var st = stateOf(states, mapGet(rec, "id"))
+        if includeArchived || !mapGet(st, "archived") {
+            var sc = scoreDoc(index, d, qTerms, project, st, cfg)
+            if sc >= mapGet(cfg, "minScore") {
+                append(hits, jmap(["rec", rec, "score", sc]))
+            }
+        }
+    }
+    return sort(hits, func(a, b) { return mapGet(b, "score") - mapGet(a, "score") })
+}

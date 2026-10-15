@@ -1,0 +1,5 @@
+// nyxilum-memory-mcp — точка входу. MCP stdio-сервер «памʼять деталей» на чистому NyxilumLang.
+import "lib/mcp.nx"
+import "lib/tools.nx"
+
+mcpServe("nyxilum-memory", "0.1.0", allTools())

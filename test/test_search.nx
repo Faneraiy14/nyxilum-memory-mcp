@@ -1,0 +1,97 @@
+import "testing.nx"
+import "../lib/config.nx"
+import "../lib/store.nx"
+import "../lib/search.nx"
+
+var cfg = defaultConfig()
+var passed = 0
+
+func mk(id, project, kind, tags, title, body) {
+    return jmap(["id", id, "project", project, "kind", kind, "tags", splitTags(tags), "title", title, "body", body, "created", "2026-10-15T10:00", "supersedes", "", "links", "", "path", ""])
+}
+
+func close(a, b) {
+    return abs(a - b) < 0.0001
+}
+
+// ln
+assertTrue(close(ln(1), 0), "ln(1)")
+assertTrue(close(ln(2.718281828459045), 1), "ln(e)")
+assertTrue(close(ln(10), 2.302585093), "ln(10)")
+assertTrue(close(ln(0.1), -2.302585093), "ln(0.1)")
+passed = passed + 4
+
+// tokenize: кирилиця, стоп-слова, стем 5
+var tk = tokenize("Рішення про зберігання: the storage і файли", cfg)
+assertTrue(contains(tk, "рішен"), "стем рішення")
+assertTrue(contains(tk, "збері"), "стем зберігання")
+assertFalse(contains(tk, "про"), "стоп-слово 'про'")
+assertFalse(contains(tk, "the"), "стоп-слово 'the'")
+assertEqual(join(tokenize("рішення", cfg), ","), join(tokenize("рішенні", cfg), ","), "рішення/рішенні = один стем")
+assertTrue(join(tokenize("слово123", cfg), ",") != join(tokenize("слово399", cfg), ","), "токени з цифрами не стемляться")
+assertEqual(join(tokenize("v1 26", cfg), ","), "v1,26", "короткі числові токени")
+passed = passed + 7
+
+// слугіфікація
+assertEqual(slugify("My Project/Name!"), "my-project-name", "slugify")
+assertEqual(slugify("   "), "global", "порожній проєкт -> global")
+assertEqual(slugify(".."), "global", "'..' не лишається (path traversal)")
+assertEqual(slugify("../../etc"), "etc", "'../..' зрізається до безпечного імені")
+assertEqual(oneLine("a\n---\nb"), "a --- b", "oneLine прибирає переноси")
+passed = passed + 5
+
+// рендер/парс запису — круговий
+var r1 = mk("20261015-1000-aaa", "workspace-status-mcp", "decision", "mcp, storage", "Обрали файли замість SQLite", "Чому: можна відкрити очима.\nВідкинули SQLite FTS5 - чорна скринька.")
+mapSet(r1, "links", "Architecture/x.txt")
+var parsed = parseRecord(renderRecord(r1), "p")
+assertEqual(mapGet(parsed, "title"), "Обрали файли замість SQLite", "title round-trip")
+assertEqual(mapGet(parsed, "body"), mapGet(r1, "body"), "body round-trip (багаторядковий)")
+assertEqual(join(mapGet(parsed, "tags"), ","), "mcp,storage", "tags round-trip")
+assertEqual(mapGet(parsed, "links"), "Architecture/x.txt", "links round-trip")
+assertThrows(func() { parseRecord("id: x\nнемає розділювача", "p") }, "битий запис кидає помилку")
+passed = passed + 5
+
+// пошук
+var recs = [
+    r1,
+    mk("20261015-1001-bbb", "fl-launcher", "finding", "gpu, linux", "Дискретна відеокарта через DRI_PRIME", "Без змінної DRI_PRIME Minecraft іде на інтегрованій."),
+    mk("20261015-1002-ccc", "nyxilum-lang", "nuance", "json, unicode", "fromJson не декодував uXXXX", "Telegram шле кирилицю як escape-послідовності."),
+    mk("20261015-1003-ddd", "obriy", "rejected", "push, pwa", "Відкинули WebSocket для пуш-повідомлень", "Render free засинає, WebSocket рветься.")
+]
+var idx = buildIndex(recs, cfg)
+var states = newMap()
+
+var h = searchRecords(idx, "як зберігати записи: файли чи SQLite", "", states, cfg, false)
+assertTrue(len(h) >= 1, "знайшов щось по SQLite")
+assertEqual(mapGet(mapGet(h[0], "rec"), "id"), "20261015-1000-aaa", "перший = запис про сховище")
+
+var h2 = searchRecords(idx, "відеокарта для Minecraft на ноутбуці", "", states, cfg, false)
+assertEqual(mapGet(mapGet(h2[0], "rec"), "id"), "20261015-1001-bbb", "gpu запис")
+
+var h3 = searchRecords(idx, "unicode json parsing", "", states, cfg, false)
+assertEqual(mapGet(mapGet(h3[0], "rec"), "id"), "20261015-1002-ccc", "англ. запит -> укр. запис через теги")
+
+var noise = searchRecords(idx, "рецепт борщу з буряком", "", states, cfg, false)
+assertEqual(len(noise), 0, "нерелевантний запит -> 0 результатів (шум відсікається)")
+passed = passed + 5
+
+// бонус проєкту піднімає запис з того ж проєкту при однаковому тексті
+var recs2 = [
+    mk("a1", "alpha", "nuance", "build", "Збірка падає на CI", "Потрібен libicu."),
+    mk("b1", "beta", "nuance", "build", "Збірка падає на CI", "Потрібен libicu.")
+]
+var idx2 = buildIndex(recs2, cfg)
+var hp = searchRecords(idx2, "збірка CI libicu", "beta", states, cfg, false)
+assertEqual(mapGet(mapGet(hp[0], "rec"), "id"), "b1", "бонус проєкту")
+passed = passed + 1
+
+// архівні майже не потрапляють
+var st2 = newMap()
+mapSet(st2, "20261015-1000-aaa", jmap(["archived", true, "hits", 0, "lastRecall", 0]))
+var hx = searchRecords(idx, "файли SQLite", "", st2, cfg, false)
+assertEqual(len(hx), 0, "архівні відсутні за замовчуванням")
+var hy = searchRecords(idx, "файли SQLite", "", st2, cfg, true)
+assertTrue(len(hy) >= 1, "з includeArchived знаходяться")
+passed = passed + 2
+
+print("search tests: " + toString(passed) + " passed")

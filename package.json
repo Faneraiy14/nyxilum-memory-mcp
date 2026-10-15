@@ -1,0 +1,14 @@
+{
+  "name": "nyxilum-memory-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "MCP-сервер «памʼять деталей» на чистому NyxilumLang. Node тут лише для тестів (справжній MCP-клієнт).",
+  "scripts": {
+    "test": "nx test/test_search.nx && node --test --test-timeout=250000 test/transport.mjs"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.30.0"
+  },
+  "license": "MIT"
+}

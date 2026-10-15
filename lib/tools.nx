@@ -1,0 +1,457 @@
+// lib/tools.nx — самі інструменти MCP. Кожен handler(args) -> рядок для моделі.
+import "mcp.nx"
+import "config.nx"
+import "store.nx"
+import "search.nx"
+
+var DIR = detailsDir()
+var CFG = loadConfig(DIR)
+// Очікуваний на підтвердження purge: { phrase, ids, expires } (мапа, бо вона змінювана між викликами).
+var PENDING = newMap()
+
+// ---------- допоміжне ----------
+func argStr(args, key, dflt) {
+    if mapHas(args, key) && mapGet(args, key) != null {
+        return toString(mapGet(args, key))
+    }
+    return dflt
+}
+
+func argNum(args, key, dflt) {
+    if mapHas(args, key) && mapGet(args, key) != null {
+        return toDouble(mapGet(args, key))
+    }
+    return dflt
+}
+
+func argBool(args, key) {
+    return mapHas(args, key) && mapGet(args, key) == true
+}
+
+func argIds(args) {
+    var v = null
+    if mapHas(args, "ids") {
+        v = mapGet(args, "ids")
+    }
+    if v == null {
+        return []
+    }
+    if typeOf(v) == "string" {
+        return splitTags(v)
+    }
+    var out = []
+    for x in v {
+        append(out, trim(toString(x)))
+    }
+    return out
+}
+
+func firstLine(s, maxLen) {
+    var nl = indexOf(s, "\n")
+    var line = s
+    if nl >= 0 {
+        line = substring(s, 0, nl)
+    }
+    if len(line) > maxLen {
+        line = substring(line, 0, maxLen) + "…"
+    }
+    return line
+}
+
+func findById(records, id) {
+    for r in records {
+        if mapGet(r, "id") == id {
+            return r
+        }
+    }
+    return null
+}
+
+func brief(rec, st) {
+    var flag = ""
+    if mapGet(st, "archived") {
+        flag = " [архів]"
+    }
+    return "[" + mapGet(rec, "id") + "] " + mapGet(rec, "kind") + " · " + mapGet(rec, "project") + flag + " · " + mapGet(rec, "title")
+}
+
+func loadAll() {
+    var loaded = loadAllRecords(DIR)
+    var states = loadState(DIR)
+    return jmap(["records", mapGet(loaded, "records"), "bad", mapGet(loaded, "bad"), "states", states])
+}
+
+func kindOk(kind) {
+    return contains(mapGet(CFG, "kinds"), kind)
+}
+
+// ---------- remember ----------
+func toolRemember(args) {
+    var project = argStr(args, "project", "global")
+    var kind = argStr(args, "kind", "")
+    var title = oneLine(argStr(args, "title", ""))
+    var body = trim(argStr(args, "body", ""))
+    if title == "" || body == "" {
+        throw "потрібні title і body"
+    }
+    if !kindOk(kind) {
+        throw "kind має бути одним із: " + join(mapGet(CFG, "kinds"), ", ")
+    }
+    var tags = []
+    if mapHas(args, "tags") {
+        tags = splitTags(oneLine(join(splitTags(mapGet(args, "tags")), ",")))
+    }
+    var supersedes = oneLine(argStr(args, "supersedes", ""))
+    var all = loadAll()
+    var recs = mapGet(all, "records")
+    if supersedes != "" && findById(recs, supersedes) == null {
+        throw "supersedes: запису " + supersedes + " нема"
+    }
+    // Дублі: схожий запис того ж проєкту, якщо не замінюємо свідомо і не force.
+    if supersedes == "" && !argBool(args, "force") {
+        var idx = buildIndex(recs, CFG)
+        var q = title + " " + join(tags, " ") + " " + body
+        var hits = searchRecords(idx, q, slugify(project), mapGet(all, "states"), CFG, false)
+        if len(hits) > 0 && mapGet(hits[0], "score") >= mapGet(CFG, "dupScore") {
+            var h = mapGet(hits[0], "rec")
+            return "НЕ ЗБЕРЕЖЕНО: схоже на вже наявний запис\n" + brief(h, stateOf(mapGet(all, "states"), mapGet(h, "id"))) +
+                "\nЯкщо це оновлення — повтори з supersedes=\"" + mapGet(h, "id") + "\"; якщо справді інше — повтори з force=true."
+        }
+    }
+    var rec = jmap(["id", newId(DIR, project), "project", slugify(project), "kind", kind, "tags", tags,
+        "created", formatDate(timestamp(), "yyyy-MM-dd'T'HH:mm"), "supersedes", supersedes,
+        "links", oneLine(argStr(args, "links", "")), "title", title, "body", body])
+    var path = saveRecord(DIR, rec)
+    logEvent(DIR, "remembered", mapGet(rec, "id"), jmap(["project", mapGet(rec, "project")]))
+    if supersedes != "" {
+        logEvent(DIR, "archived", supersedes, jmap(["reason", "superseded by " + mapGet(rec, "id")]))
+    }
+    return "Збережено: [" + mapGet(rec, "id") + "] " + title + "\n" + path
+}
+
+// ---------- recall / get ----------
+func toolRecall(args) {
+    var task = argStr(args, "task", "")
+    if trim(task) == "" {
+        throw "потрібен task"
+    }
+    var project = slugify(argStr(args, "project", ""))
+    if argStr(args, "project", "") == "" {
+        project = ""
+    }
+    var limit = toInt(argNum(args, "limit", mapGet(CFG, "defaultLimit")))
+    var maxChars = toInt(argNum(args, "max_chars", mapGet(CFG, "defaultMaxChars")))
+    var all = loadAll()
+    var idx = buildIndex(mapGet(all, "records"), CFG)
+    var hits = searchRecords(idx, task, project, mapGet(all, "states"), CFG, argBool(args, "include_archived"))
+    if len(hits) == 0 {
+        return "Нічого релевантного не знайдено (записів у сховищі: " + toString(len(mapGet(all, "records"))) + ")."
+    }
+    var out = ""
+    var shown = 0
+    for h in hits {
+        if shown < limit {
+            var rec = mapGet(h, "rec")
+            var st = stateOf(mapGet(all, "states"), mapGet(rec, "id"))
+            var line = brief(rec, st) + "\n    " + firstLine(mapGet(rec, "body"), 140) + "\n"
+            if len(out) + len(line) <= maxChars || shown == 0 {
+                out = out + line
+                shown = shown + 1
+                logEvent(DIR, "recalled", mapGet(rec, "id"), jmap(["via", "recall"]))
+            }
+        }
+    }
+    return toString(shown) + " з " + toString(len(hits)) + " (повний текст: get(ids)):\n" + out
+}
+
+func toolGet(args) {
+    var ids = argIds(args)
+    if len(ids) == 0 {
+        throw "потрібні ids"
+    }
+    var all = loadAll()
+    var out = ""
+    for id in ids {
+        var rec = findById(mapGet(all, "records"), id)
+        if rec == null {
+            out = out + "[" + id + "] — не знайдено\n\n"
+        } else {
+            out = out + renderRecord(rec) + "\n"
+            logEvent(DIR, "recalled", id, jmap(["via", "get"]))
+        }
+    }
+    return out
+}
+
+// ---------- list / handoff ----------
+func toolList(args) {
+    var fp = argStr(args, "project", "")
+    var fk = argStr(args, "kind", "")
+    var ft = toLower(argStr(args, "tag", ""))
+    var fs = argStr(args, "status", "active")
+    var all = loadAll()
+    var rows = []
+    for r in mapGet(all, "records") {
+        var st = stateOf(mapGet(all, "states"), mapGet(r, "id"))
+        var ok = true
+        if fp != "" && mapGet(r, "project") != slugify(fp) {
+            ok = false
+        }
+        if fk != "" && mapGet(r, "kind") != fk {
+            ok = false
+        }
+        if ft != "" && !contains(mapGet(r, "tags"), ft) {
+            ok = false
+        }
+        if fs == "active" && mapGet(st, "archived") {
+            ok = false
+        }
+        if fs == "archived" && !mapGet(st, "archived") {
+            ok = false
+        }
+        if ok {
+            append(rows, jmap(["rec", r, "st", st, "t", createdEpoch(r)]))
+        }
+    }
+    rows = sort(rows, func(a, b) { return mapGet(b, "t") - mapGet(a, "t") })
+    var out = "Записів: " + toString(len(rows)) + "\n"
+    var n = 0
+    for row in rows {
+        if n < 50 {
+            out = out + brief(mapGet(row, "rec"), mapGet(row, "st")) + "\n"
+        }
+        n = n + 1
+    }
+    if len(mapGet(all, "bad")) > 0 {
+        out = out + "\nУВАГА, биті файли (пропущені): " + toString(len(mapGet(all, "bad"))) + "\n" + join(mapGet(all, "bad"), "\n")
+    }
+    return out
+}
+
+func toolHandoff(args) {
+    var project = slugify(argStr(args, "project", "global"))
+    var a = jmap(["project", project, "status", "active"])
+    return "Активні деталі проєкту " + project + " (новіші зверху). Для тексту: get(ids).\n" + toolList(a)
+}
+
+// ---------- review_old (лише звіт) ----------
+func linkMissing(token) {
+    var t = trim(token)
+    var hashAt = indexOf(t, "#")
+    if hashAt >= 0 {
+        t = substring(t, 0, hashAt)
+    }
+    if t == "" || contains(t, " ") || startsWith(t, "http") || !contains(t, "/") || startsWith(t, "commit") {
+        return false
+    }
+    var path = t
+    if !startsWith(t, "/") {
+        path = mapGet(CFG, "projectsRoot") + "/" + t
+    }
+    return !(fileExists(path) || dirExists(path))
+}
+
+func commitsSince(project, epoch) {
+    var repo = mapGet(CFG, "projectsRoot") + "/" + project
+    if !dirExists(repo + "/.git") {
+        return -1
+    }
+    var r = procRun("git", ["-C", repo, "rev-list", "--count", "--since=@" + toString(toInt(epoch)), "HEAD"], newMap())
+    if mapGet(r, "exitCode") != 0 {
+        return -1
+    }
+    return toInt(trim(mapGet(r, "stdout")))
+}
+
+func toolReviewOld(args) {
+    var all = loadAll()
+    var now = timestamp()
+    var out = ""
+    var count = 0
+    for r in mapGet(all, "records") {
+        var st = stateOf(mapGet(all, "states"), mapGet(r, "id"))
+        if !mapGet(st, "archived") {
+            var created = createdEpoch(r)
+            var ref = created
+            if mapGet(st, "lastRecall") > ref {
+                ref = mapGet(st, "lastRecall")
+            }
+            var idle = (now - ref) / 86400
+            var age = (now - created) / 86400
+            var reasons = []
+            if mapGet(st, "hits") == 0 && idle >= mapGet(CFG, "staleDaysNoRecall") {
+                append(reasons, "жодного разу не підтягувався за " + toString(floor(idle)) + " дн.")
+            } else if mapGet(st, "hits") > 0 && idle >= mapGet(CFG, "staleDaysNoRecall") {
+                append(reasons, "не підтягувався вже " + toString(floor(idle)) + " дн.")
+            }
+            if (mapGet(r, "kind") == "finding" || mapGet(r, "kind") == "nuance") && mapGet(st, "hits") == 0 && age >= mapGet(CFG, "staleDaysFinding") {
+                append(reasons, "побічна знахідка/нюанс віком " + toString(floor(age)) + " дн. без жодного звернення")
+            }
+            var c = commitsSince(mapGet(r, "project"), created)
+            if c >= mapGet(CFG, "staleCommits") {
+                append(reasons, "у репо " + toString(c) + " комітів після запису — деталь могла застаріти")
+            }
+            for tok in split(mapGet(r, "links"), ",") {
+                if linkMissing(tok) {
+                    append(reasons, "посилання зникло: " + trim(tok))
+                }
+            }
+            if len(reasons) > 0 {
+                out = out + brief(r, st) + "\n    • " + join(reasons, "\n    • ") + "\n"
+                count = count + 1
+            }
+        }
+    }
+    if count == 0 {
+        return "Кандидатів на чистку немає."
+    }
+    return "Кандидати на архівацію: " + toString(count) + ". НІЧОГО НЕ ЗМІНЕНО. Спершу покажи список користувачу й спитай; archive лише після його «так».\n\n" + out
+}
+
+// ---------- archive / unarchive ----------
+func toolArchive(args) {
+    if !argBool(args, "user_confirmed") {
+        throw "archive потребує user_confirmed=true — СПЕРШУ запитай користувача в чаті (список id+заголовки+чому), і лише після його «так» викликай знову"
+    }
+    var ids = argIds(args)
+    if len(ids) == 0 {
+        throw "потрібні ids"
+    }
+    var all = loadAll()
+    var out = ""
+    for id in ids {
+        var rec = findById(mapGet(all, "records"), id)
+        if rec == null {
+            out = out + "[" + id + "] не знайдено\n"
+        } else if mapGet(stateOf(mapGet(all, "states"), id), "archived") {
+            out = out + "[" + id + "] уже в архіві\n"
+        } else {
+            logEvent(DIR, "archived", id, jmap(["reason", argStr(args, "reason", "manual")]))
+            out = out + "[" + id + "] архівовано (файл не чіпали; unarchive поверне)\n"
+        }
+    }
+    return out
+}
+
+func toolUnarchive(args) {
+    var ids = argIds(args)
+    var all = loadAll()
+    var out = ""
+    for id in ids {
+        if findById(mapGet(all, "records"), id) == null {
+            out = out + "[" + id + "] не знайдено\n"
+        } else {
+            logEvent(DIR, "unarchived", id, null)
+            out = out + "[" + id + "] повернуто з архіву\n"
+        }
+    }
+    return out
+}
+
+// ---------- purge (двоетапно, фраза) ----------
+func newPhrase() {
+    var words = ["amber", "bridge", "cobalt", "delta", "ember", "falcon", "garnet", "harbor", "iris", "juniper", "kepler", "lotus", "meadow", "nimbus", "onyx", "pebble", "quartz", "raven", "sierra", "tundra", "umber", "violet", "willow", "zephyr"]
+    return words[randomInt(0, len(words) - 1)] + "-" + words[randomInt(0, len(words) - 1)] + "-" + words[randomInt(0, len(words) - 1)] + "-" + toString(randomInt(100, 999))
+}
+
+func armPurge(ids) {
+    var phrase = newPhrase()
+    mapSet(PENDING, "phrase", phrase)
+    mapSet(PENDING, "ids", ids)
+    mapSet(PENDING, "expires", timestamp() + mapGet(CFG, "purgePhraseMinutes") * 60)
+    return phrase
+}
+
+func toolPurgeRequest(args) {
+    var ids = argIds(args)
+    if len(ids) == 0 {
+        throw "потрібні ids"
+    }
+    var all = loadAll()
+    var listing = ""
+    for id in ids {
+        var rec = findById(mapGet(all, "records"), id)
+        if rec == null {
+            throw "[" + id + "] не знайдено"
+        }
+        if !mapGet(stateOf(mapGet(all, "states"), id), "archived") {
+            throw "[" + id + "] не в архіві — спершу archive (з дозволу користувача); purge лише для архівних"
+        }
+        listing = listing + "  deleteFile " + mapGet(rec, "path") + "  («" + mapGet(rec, "title") + "»)\n"
+    }
+    var phrase = armPurge(ids)
+    logEvent(DIR, "purge_requested", join(ids, ","), null)
+    return "НЕЗВОРОТНЕ ВИДАЛЕННЯ. Буде знищено:\n" + listing + "\nПокажи це користувачу ДОСЛІВНО. Нехай він САМ надрукує цю фразу точно (одна помилка = відмова + нова фраза), дійсна " +
+        toString(mapGet(CFG, "purgePhraseMinutes")) + " хв:\n\n    " + phrase + "\n\nПотім виклич purge_confirm(phrase=<те, що він надрукував>). Звичайне «так» НЕ підходить."
+}
+
+func toolPurgeConfirm(args) {
+    var typed = argStr(args, "phrase", "")
+    if !mapHas(PENDING, "phrase") {
+        throw "немає активного purge_request"
+    }
+    var ids = mapGet(PENDING, "ids")
+    if timestamp() > mapGet(PENDING, "expires") {
+        mapRemove(PENDING, "phrase")
+        throw "фраза прострочена — зроби purge_request заново"
+    }
+    if typed != mapGet(PENDING, "phrase") {
+        var np = armPurge(ids)
+        return "ВІДМОВА: фраза не збігається посимвольно. Нічого не видалено. Нова фраза (стара недійсна):\n\n    " + np
+    }
+    var all = loadAll()
+    var out = ""
+    for id in ids {
+        var rec = findById(mapGet(all, "records"), id)
+        if rec != null {
+            deleteFile(mapGet(rec, "path"))
+            logEvent(DIR, "purged", id, null)
+            out = out + "видалено [" + id + "]\n"
+        }
+    }
+    mapRemove(PENDING, "phrase")
+    return out
+}
+
+// ---------- реєстр ----------
+func sStr(desc) {
+    return jmap(["type", "string", "description", desc])
+}
+
+func sNum(desc) {
+    return jmap(["type", "number", "description", desc])
+}
+
+func sBool(desc) {
+    return jmap(["type", "boolean", "description", desc])
+}
+
+func sIds(desc) {
+    return jmap(["type", "array", "items", jmap(["type", "string"]), "description", desc])
+}
+
+func sObj(props, required) {
+    return jmap(["type", "object", "properties", props, "required", required])
+}
+
+func allTools() {
+    return [
+        mcpTool("remember", "Зберегти ДЕТАЛЬ, якої не видно з коду: рішення+причина (decision), відкинутий варіант (rejected), побічна знахідка (finding), нюанс (nuance). НЕ переказуй код чи Architecture — лише ЧОМУ. Викликай у момент рішення, а не наприкінці. Перед записом шукає дублі.",
+            sObj(jmap(["project", sStr("репо/проєкт або global"), "kind", sStr("decision | rejected | finding | nuance"), "title", sStr("заголовок одним рядком"),
+                "body", sStr("що/чому/що відкинули/коли перестає бути правдою"), "tags", sStr("теги через кому (для пошуку)"), "links", sStr("файли/коміти через кому (необовʼязково)"),
+                "supersedes", sStr("id запису, який цей замінює"), "force", sBool("зберегти попри схожий запис")]), ["kind", "title", "body"]), toolRemember),
+        mcpTool("recall", "Підтягнути КОРОТКО (id+заголовок+рядок) лише деталі, релевантні поточній задачі. Викликай на початку задачі в знайомому проєкті. Повний текст — через get.",
+            sObj(jmap(["task", sStr("опис поточної задачі своїми словами"), "project", sStr("поточний проєкт (дає бонус)"), "limit", sNum("макс. записів"), "max_chars", sNum("бюджет символів"),
+                "include_archived", sBool("шукати і в архіві")]), ["task"]), toolRecall),
+        mcpTool("get", "Повний текст записів за id (можна кілька одразу).", sObj(jmap(["ids", sIds("id записів")]), ["ids"]), toolGet),
+        mcpTool("list", "Перелік записів з фільтрами (нові зверху).",
+            sObj(jmap(["project", sStr("проєкт"), "kind", sStr("вид"), "tag", sStr("тег"), "status", sStr("active (типово) | archived | all")]), []), toolList),
+        mcpTool("handoff", "Активні деталі проєкту — для кінця роботи/початку нової сесії.", sObj(jmap(["project", sStr("проєкт")]), ["project"]), toolHandoff),
+        mcpTool("review_old", "ЗВІТ про кандидатів на архівацію з причинами. Нічого не змінює.", sObj(newMap(), []), toolReviewOld),
+        mcpTool("archive", "Архівувати записи (зворотно; файл не чіпається). ЗАВЖДИ спершу спитай користувача в чаті; user_confirmed=true лише після його «так».",
+            sObj(jmap(["ids", sIds("id"), "user_confirmed", sBool("користувач підтвердив у чаті"), "reason", sStr("причина")]), ["ids", "user_confirmed"]), toolArchive),
+        mcpTool("unarchive", "Повернути записи з архіву.", sObj(jmap(["ids", sIds("id")]), ["ids"]), toolUnarchive),
+        mcpTool("purge_request", "ЕТАП 1 незворотного видалення АРХІВНИХ записів: повертає одноразову фразу, яку користувач має надрукувати сам.", sObj(jmap(["ids", sIds("id архівних записів")]), ["ids"]), toolPurgeRequest),
+        mcpTool("purge_confirm", "ЕТАП 2: передай ТОЧНО ту фразу, яку надрукував користувач. Посимвольна перевірка.", sObj(jmap(["phrase", sStr("фраза користувача")]), ["phrase"]), toolPurgeConfirm)
+    ]
+}

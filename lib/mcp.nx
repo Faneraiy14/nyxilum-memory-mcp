@@ -1,0 +1,121 @@
+// lib/mcp.nx — мінімальний MCP-сервер (stdio, JSON-RPC 2.0) на чистому NyxilumLang.
+// Протокол stdio: КОЖНЕ повідомлення = один JSON на одному рядку (stdin -> відповідь у stdout).
+// Інструмент = мапа { name, description, schema, handler }, де handler(args) -> рядок.
+
+// Допомога: мапа з масиву [k1, v1, k2, v2, ...] (літералів мап у мові нема).
+func jmap(kv) {
+    var m = newMap()
+    var i = 0
+    while i < len(kv) {
+        mapSet(m, kv[i], kv[i + 1])
+        i = i + 2
+    }
+    return m
+}
+
+func mcpTool(name, description, schema, handler) {
+    return jmap(["name", name, "description", description, "schema", schema, "handler", handler])
+}
+
+func mcpReply(id, result) {
+    print(toJson(jmap(["jsonrpc", "2.0", "id", id, "result", result])))
+}
+
+func mcpError(id, code, message) {
+    var err = jmap(["code", code, "message", message])
+    print(toJson(jmap(["jsonrpc", "2.0", "id", id, "error", err])))
+}
+
+func mcpTextResult(text, isError) {
+    var part = jmap(["type", "text", "text", text])
+    return jmap(["content", [part], "isError", isError])
+}
+
+func mcpFindTool(tools, name) {
+    for t in tools {
+        if mapGet(t, "name") == name {
+            return t
+        }
+    }
+    return null
+}
+
+func mcpToolList(tools) {
+    var out = []
+    for t in tools {
+        append(out, jmap(["name", mapGet(t, "name"), "description", mapGet(t, "description"), "inputSchema", mapGet(t, "schema")]))
+    }
+    return out
+}
+
+// Один вхідний рядок -> (за потреби) одна відповідь.
+func mcpHandle(line, serverName, serverVersion, tools) {
+    var msg = null
+    try {
+        msg = fromJson(line)
+    } catch (e) {
+        mcpError(null, -32700, "Parse error")
+        return null
+    }
+    var hasId = mapHas(msg, "id")
+    var method = ""
+    if mapHas(msg, "method") {
+        method = mapGet(msg, "method")
+    }
+    if !hasId {
+        return null // сповіщення (notifications/initialized тощо): відповіді не буває
+    }
+    var id = mapGet(msg, "id")
+    if method == "initialize" {
+        var proto = "2024-11-05"
+        if mapHas(msg, "params") {
+            var p = mapGet(msg, "params")
+            if mapHas(p, "protocolVersion") {
+                proto = mapGet(p, "protocolVersion")
+            }
+        }
+        var caps = jmap(["tools", newMap()])
+        var info = jmap(["name", serverName, "version", serverVersion])
+        mcpReply(id, jmap(["protocolVersion", proto, "capabilities", caps, "serverInfo", info]))
+    } else if method == "ping" {
+        mcpReply(id, newMap())
+    } else if method == "tools/list" {
+        mcpReply(id, jmap(["tools", mcpToolList(tools)]))
+    } else if method == "tools/call" {
+        var params = mapGet(msg, "params")
+        var tool = mcpFindTool(tools, mapGet(params, "name"))
+        if tool == null {
+            mcpError(id, -32602, "Unknown tool: " + mapGet(params, "name"))
+            return null
+        }
+        var args = newMap()
+        if mapHas(params, "arguments") {
+            args = mapGet(params, "arguments")
+        }
+        var handler = mapGet(tool, "handler")
+        var text = ""
+        var failed = false
+        try {
+            text = handler(args)
+        } catch (e) {
+            text = "Помилка інструмента: " + toString(e)
+            failed = true
+        }
+        mcpReply(id, mcpTextResult(text, failed))
+    } else {
+        mcpError(id, -32601, "Method not found: " + method)
+    }
+    return null
+}
+
+// Головний цикл. readLine на EOF повертає "" — а валідне повідомлення ніколи не порожнє,
+// тож порожній рядок = клієнт закрив stdin = виходимо.
+func mcpServe(serverName, serverVersion, tools) {
+    while true {
+        var line = readLine()
+        if line == "" {
+            return null
+        }
+        mcpHandle(line, serverName, serverVersion, tools)
+    }
+}

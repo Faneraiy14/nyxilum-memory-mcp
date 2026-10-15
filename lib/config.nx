@@ -1,0 +1,64 @@
+// lib/config.nx — налаштування. Нічого особистого в коді: усе береться з
+// NX_DETAILS_DIR (тека даних) і необовʼязкового <тека даних>/config.json.
+// Відсутній ключ у config.json -> значення за замовчуванням нижче.
+import "mcp.nx"
+
+func defaultConfig() {
+    var stop = ["the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "is", "it", "this", "that", "with", "as", "at", "by", "be",
+        "і", "й", "та", "в", "у", "на", "з", "із", "до", "що", "це", "як", "для", "по", "про", "не", "але", "а", "чи", "від", "його", "її"]
+    return jmap([
+        "stemLength", 5,            // «стем» = перші N символів слова
+        "stopWords", stop,
+        "weightTag", 3.0,
+        "weightTitle", 2.0,
+        "weightBody", 1.0,
+        "projectBonus", 4.0,
+        "hitBoost", 0.5,            // множник для ln(1+звернення)
+        "archivedFactor", 0.3,
+        "minScore", 1.5,            // нижче — вважаємо шумом
+        "defaultLimit", 5,
+        "defaultMaxChars", 2500,
+        "staleDaysNoRecall", 60,
+        "staleDaysFinding", 90,
+        "staleCommits", 25,
+        "purgePhraseMinutes", 10,
+        "reminderTurns", 12,        // Stop-hook: нагадати, якщо за стільки ходів не було remember
+        "reminderQuietMinutes", 45, // ...і remember не викликали за цей час
+        "digestItems", 3,           // скільки заголовків показує SessionStart-hook
+        "dupScore", 12.0,           // схожість, з якої remember попереджає про дубль
+        "projectsRoot", defaultProjectsRoot(),   // де лежать репо (для перевірки «репо змінилось»)
+        "kinds", ["decision", "rejected", "finding", "nuance"]
+    ])
+}
+
+func detailsDir() {
+    var d = osEnv("NX_DETAILS_DIR")
+    if d == null || d == "" {
+        d = osEnv("HOME") + "/.claude/details"
+    }
+    return d
+}
+
+func loadConfig(dir) {
+    var cfg = defaultConfig()
+    var path = dir + "/config.json"
+    if fileExists(path) {
+        var user = fromJson(readFile(path))
+        for k in mapKeys(user) {
+            mapSet(cfg, k, mapGet(user, k))
+        }
+    }
+    var q = osEnv("NX_REMINDER_QUIET")
+    if q != null && q != "" {
+        mapSet(cfg, "reminderQuietMinutes", toDouble(q))
+    }
+    return cfg
+}
+
+func defaultProjectsRoot() {
+    var p = osEnv("NX_PROJECTS_ROOT")
+    if p == null || p == "" {
+        p = osEnv("HOME") + "/Projects"
+    }
+    return p
+}
