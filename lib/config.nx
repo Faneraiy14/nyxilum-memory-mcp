@@ -15,6 +15,7 @@ func defaultConfig() {
         "projectBonus", 4.0,
         "hitBoost", 0.5,            // множник для ln(1+звернення)
         "archivedFactor", 0.3,
+        "relativeCutoff", 0.35,     // відкидати результати з рахунком < 35% від найкращого
         "minScore", 1.5,            // нижче — вважаємо шумом
         "defaultLimit", 5,
         "defaultMaxChars", 2500,
@@ -25,7 +26,7 @@ func defaultConfig() {
         "reminderTurns", 12,        // Stop-hook: нагадати, якщо за стільки ходів не було remember
         "reminderQuietMinutes", 45, // ...і remember не викликали за цей час
         "digestItems", 3,           // скільки заголовків показує SessionStart-hook
-        "dupScore", 12.0,           // схожість, з якої remember попереджає про дубль
+        "dupJaccard", 0.55,         // схожість (0..1) множин слів заголовок+теги, з якої remember попереджає про дубль
         "projectsRoot", defaultProjectsRoot(),   // де лежать репо (для перевірки «репо змінилось»)
         "kinds", ["decision", "rejected", "finding", "nuance"]
     ])

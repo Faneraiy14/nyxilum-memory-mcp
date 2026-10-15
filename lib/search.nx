@@ -153,5 +153,17 @@ func searchRecords(index, queryText, project, states, cfg, includeArchived) {
             }
         }
     }
-    return sort(hits, func(a, b) { return mapGet(b, "score") - mapGet(a, "score") })
+    var sorted = sort(hits, func(a, b) { return mapGet(b, "score") - mapGet(a, "score") })
+    // відносний поріг: хвіст, що набрав мало порівняно з найкращим, — це випадкові збіги загальних слів
+    if len(sorted) == 0 {
+        return sorted
+    }
+    var floorScore = mapGet(sorted[0], "score") * mapGet(cfg, "relativeCutoff")
+    var kept = []
+    for h in sorted {
+        if mapGet(h, "score") >= floorScore {
+            append(kept, h)
+        }
+    }
+    return kept
 }

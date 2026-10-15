@@ -85,6 +85,26 @@ func kindOk(kind) {
     return contains(mapGet(CFG, "kinds"), kind)
 }
 
+func stemSet(text) {
+    return countMap(tokenize(text, CFG))
+}
+
+// Схожість множин ключів двох мап: |A∩B| / |A∪B|.
+func jaccard(a, b) {
+    var inter = 0
+    var ka = mapKeys(a)
+    for k in ka {
+        if mapHas(b, k) {
+            inter = inter + 1
+        }
+    }
+    var union = len(ka) + len(mapKeys(b)) - inter
+    if union == 0 {
+        return 0.0
+    }
+    return inter / union
+}
+
 // ---------- remember ----------
 func toolRemember(args) {
     var project = argStr(args, "project", "global")
@@ -107,15 +127,23 @@ func toolRemember(args) {
     if supersedes != "" && findById(recs, supersedes) == null {
         throw "supersedes: запису " + supersedes + " нема"
     }
-    // Дублі: схожий запис того ж проєкту, якщо не замінюємо свідомо і не force.
+    // Дублі: запис того ж проєкту з дуже схожими словами заголовка+тегів (Жаккар), якщо не замінюємо свідомо і не force.
     if supersedes == "" && !argBool(args, "force") {
-        var idx = buildIndex(recs, CFG)
-        var q = title + " " + join(tags, " ") + " " + body
-        var hits = searchRecords(idx, q, slugify(project), mapGet(all, "states"), CFG, false)
-        if len(hits) > 0 && mapGet(hits[0], "score") >= mapGet(CFG, "dupScore") {
-            var h = mapGet(hits[0], "rec")
-            return "НЕ ЗБЕРЕЖЕНО: схоже на вже наявний запис\n" + brief(h, stateOf(mapGet(all, "states"), mapGet(h, "id"))) +
-                "\nЯкщо це оновлення — повтори з supersedes=\"" + mapGet(h, "id") + "\"; якщо справді інше — повтори з force=true."
+        var mine = stemSet(title + " " + join(tags, " "))
+        var best = null
+        var bestSim = 0.0
+        for r in recs {
+            if mapGet(r, "project") == slugify(project) && !mapGet(stateOf(mapGet(all, "states"), mapGet(r, "id")), "archived") {
+                var sim = jaccard(mine, stemSet(mapGet(r, "title") + " " + join(mapGet(r, "tags"), " ")))
+                if sim > bestSim {
+                    bestSim = sim
+                    best = r
+                }
+            }
+        }
+        if best != null && bestSim >= mapGet(CFG, "dupJaccard") {
+            return "НЕ ЗБЕРЕЖЕНО: схоже на вже наявний запис (схожість " + toFixed(bestSim, 2) + ")\n" + brief(best, stateOf(mapGet(all, "states"), mapGet(best, "id"))) +
+                "\nЯкщо це оновлення — повтори з supersedes=\"" + mapGet(best, "id") + "\"; якщо справді інше — повтори з force=true."
         }
     }
     var rec = jmap(["id", newId(DIR, project), "project", slugify(project), "kind", kind, "tags", tags,
