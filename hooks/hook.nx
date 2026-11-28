@@ -35,7 +35,8 @@ func sessionStart(dir, cfg, project) {
         }
     }
     var text = "Памʼять деталей (nyxilum-memory): активних записів " + toString(len(active)) + ". ЧОМУ-рішення/відкинуте/нюанси, яких нема в коді й Architecture. " +
-        "На початку задачі — recall(task, project); повний текст — get(ids); зберігай нове через remember У МОМЕНТ рішення."
+        "На початку задачі — recall(task, project); повний текст — get(ids); зберігай нове через remember У МОМЕНТ рішення. " +
+        "Рішення ПРО ПРОЄКТ — спершу в decisions.txt самого проєкту (.arch/ або docs/), сюди — коротко з посиланням на нього; нюанси, знахідки, відкинуте й загальне — сюди повністю."
     if project != "" {
         var mine = []
         for r in active {
