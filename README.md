@@ -5,6 +5,8 @@
 loses: *why* a choice was made, what was tried and rejected, side findings, non-obvious nuances — and
 pulls back only what the **current task** needs.
 
+Part of [Nyxilum](https://github.com/Faneraiy14/portfolio/blob/main/NYXILUM.md), my personal software brand.
+
 | Store | Holds |
 |---|---|
 | Architecture docs | WHAT exists (state, stack, structure) |
@@ -48,7 +50,7 @@ Hooks stay silent until the data folder exists (opt-in).
 
 `<data dir>/config.json` overrides any key: `stemLength`, `stopWords`, `weightTag/Title/Body`,
 `projectBonus`, `hitBoost`, `minScore`, `defaultLimit`, `defaultMaxChars`, `staleDaysNoRecall`,
-`staleDaysFinding`, `staleCommits`, `purgePhraseMinutes`, `dupScore`, `reminderTurns`,
+`staleDaysFinding`, `staleCommits`, `purgePhraseMinutes`, `dupJaccard`, `reminderTurns`,
 `reminderQuietMinutes`, `digestItems`, `kinds` (e.g. add your own record kinds). Defaults: `lib/config.nx`.
 
 ## Tests
